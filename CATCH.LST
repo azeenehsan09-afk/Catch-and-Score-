@@ -1,0 +1,1533 @@
+     1                                  ; ============================================================
+     2                                  ; COAL Project - CATCH & SCORE   (Phase II - complete game)
+     3                                  ;
+     4                                  ; Theme   : Coins / Apples / Stars  -> Basket -> Bombs / Crosses
+     5                                  ;
+     6                                  ; Files   : catch.asm   (this file - main program)
+     7                                  ;           data.asm    (variables, sprites, font, strings)
+     8                                  ;           video.asm   (drawing / printing subroutines)
+     9                                  ;           screens.asm (start, instructions and end screens)
+    10                                  ;           game.asm    (interrupts, falling objects, game loop)
+    11                                  ;
+    12                                  ; Build   : nasm catch.asm -o catch.com
+    13                                  ; ============================================================
+    14                                  
+    15                                  [org 0x0100]
+    16 00000000 E9E70C                   jmp start
+    17                                  
+    18                                  %include "data.asm"
+    19                              <1> ; ============================================================
+    20                              <1> ; data.asm - all variables, sprites, font and strings
+    21                              <1> ; ============================================================
+    22                              <1> 
+    23                              <1> ; ------------------------------------------------------------
+    24                              <1> ; Game constants
+    25                              <1> ; ------------------------------------------------------------
+    26                              <1> NOBJ        equ 4           ; number of falling objects
+    27                              <1> FALLDELAY   equ 3           ; frames between one-row falls
+    28                              <1> PROW        equ 20          ; top row of the basket
+    29                              <1> 
+    30                              <1> ; ------------------------------------------------------------
+    31                              <1> ; Variables
+    32                              <1> ; ------------------------------------------------------------
+    33 00000003 0000                <1> score:      dw 0            ; live score (0..9999)
+    34 00000005 7800                <1> timeleft:   dw 120          ; remaining game time in seconds (2 min)
+    35 00000007 0000                <1> reason:     dw 0            ; 0 = time is up, 1 = bomb/cross caught
+    36 00000009 00                  <1> endflag:    db 0            ; set to 1 when the game must end
+    37 0000000A 00                  <1> frameflag:  db 0            ; set by the timer ISR every game frame
+    38 0000000B 0000                <1> isrtick:    dw 0            ; timer ticks inside one frame (ISR)
+    39 0000000D 0000                <1> secticks:   dw 0            ; timer ticks inside one second (ISR)
+    40 0000000F 0000                <1> fallcnt:    dw 0            ; frames since the last fall step
+    41 00000011 0000                <1> dir:        dw 0            ; basket direction: -1 left, 0 stop, 1 right
+    42 00000013 2600                <1> pcol:       dw 38           ; column of the basket (left cell)
+    43 00000015 3412                <1> seed:       dw 0x1234       ; random number seed
+    44 00000017 00000000            <1> oldtimer:   dd 0            ; saved INT 8 vector
+    45 0000001B 00000000            <1> oldkb:      dd 0            ; saved INT 9 vector
+    46                              <1> 
+    47                              <1> ; falling objects (one word per object)
+    48 0000001F 020006000A000E00    <1> objrow:     dw 2, 6, 10, 14
+    49 00000027 0000000000000000    <1> objcol:     dw 0, 0, 0, 0
+    50 0000002F 0000000000000000    <1> objtype:    dw 0, 0, 0, 0   ; byte offset into the tables below
+    51 00000037 020006000A000E00    <1> startrow:   dw 2, 6, 10, 14
+    52                              <1> 
+    53                              <1> ; type offsets: 0=coin 2=apple 4=star 6=bomb 8=cross
+    54 0000003F [5900][6B00][7D00]- <1> spritetab:  dw coin, apple, star, bomb, cross
+    55 00000045 [8F00][A100]        <1>
+    56 00000049 05000A000F00        <1> points:     dw 5, 10, 15
+    57 0000004F 000000020204060608- <1> typetab:    db 0, 0, 0, 2, 2, 4, 6, 6, 8, 8   ; spawn mix (10 slots)
+    58 00000058 08                  <1>
+    59                              <1> 
+    60                              <1> ; ------------------------------------------------------------
+    61                              <1> ; 3x3 sprites: 9 words each. High byte = attribute, low byte =
+    62                              <1> ; ASCII / CP437 code.  0x0000 = transparent.
+    63                              <1> ; ------------------------------------------------------------
+    64 00000059 0000DC0E0000        <1> coin:   dw 0x0000, 0x0EDC, 0x0000      ;   ▄
+    65 0000005F DE0E240EDD0E        <1>         dw 0x0EDE, 0x0E24, 0x0EDD      ;  ▐$▌
+    66 00000065 0000DF0E0000        <1>         dw 0x0000, 0x0EDF, 0x0000      ;   ▀
+    67                              <1> 
+    68 0000006B 00002F0A0000        <1> apple:  dw 0x0000, 0x0A2F, 0x0000      ;   /   (green leaf)
+    69 00000071 DE0CDB0CDD0C        <1>         dw 0x0CDE, 0x0CDB, 0x0CDD      ;  ▐█▌  (red body)
+    70 00000077 0000DF0C0000        <1>         dw 0x0000, 0x0CDF, 0x0000      ;   ▀
+    71                              <1> 
+    72 0000007D 00007C0B0000        <1> star:   dw 0x0000, 0x0B7C, 0x0000      ;   |
+    73 00000083 2D0B2A0F2D0B        <1>         dw 0x0B2D, 0x0F2A, 0x0B2D      ;  -*-
+    74 00000089 00007C0B0000        <1>         dw 0x0000, 0x0B7C, 0x0000      ;   |
+    75                              <1> 
+    76 0000008F 00002A0C0000        <1> bomb:   dw 0x0000, 0x0C2A, 0x0000      ;   *   (red spark)
+    77 00000095 DB07DB07DB07        <1>         dw 0x07DB, 0x07DB, 0x07DB      ;  ███  (grey body)
+    78 0000009B 0000DF070000        <1>         dw 0x0000, 0x07DF, 0x0000      ;   ▀
+    79                              <1> 
+    80 000000A1 5C0C00002F0C        <1> cross:  dw 0x0C5C, 0x0000, 0x0C2F      ;  \ /
+    81 000000A7 0000580C0000        <1>         dw 0x0000, 0x0C58, 0x0000      ;   X
+    82 000000AD 2F0C00005C0C        <1>         dw 0x0C2F, 0x0000, 0x0C5C      ;  / 
+    83 000000B3 5C0F00002F0F        <1> basket: dw 0x0F5C, 0x0000, 0x0F2F      ;  \ /
+    84 000000B9 DB06DB06DB06        <1>         dw 0x06DB, 0x06DB, 0x06DB      ;  ███  (brown)
+    85 000000BF 0000DF060000        <1>         dw 0x0000, 0x06DF, 0x0000      ;   ▀
+    86                              <1> 
+    87                              <1> ; ------------------------------------------------------------
+    88                              <1> ; Big title font: 5x5 pixels per letter, 5 bytes per letter
+    89                              <1> ; (one byte per pixel row, bits 4..0 = pixels left to right).
+    90                              <1> ; Letter numbers: 0=C 1=A 2=T 3=H 4=S 5=O 6=R 7=E
+    91                              <1> ; ------------------------------------------------------------
+    92 000000C5 0F1010100F          <1> font:   db 0x0F, 0x10, 0x10, 0x10, 0x0F    ; 0 = C
+    93 000000CA 0E111F1111          <1>         db 0x0E, 0x11, 0x1F, 0x11, 0x11    ; 1 = A
+    94 000000CF 1F04040404          <1>         db 0x1F, 0x04, 0x04, 0x04, 0x04    ; 2 = T
+    95 000000D4 11111F1111          <1>         db 0x11, 0x11, 0x1F, 0x11, 0x11    ; 3 = H
+    96 000000D9 0F100E011E          <1>         db 0x0F, 0x10, 0x0E, 0x01, 0x1E    ; 4 = S
+    97 000000DE 0E1111110E          <1>         db 0x0E, 0x11, 0x11, 0x11, 0x0E    ; 5 = O
+    98 000000E3 1E111E1211          <1>         db 0x1E, 0x11, 0x1E, 0x12, 0x11    ; 6 = R
+    99 000000E8 1F101E101F          <1>         db 0x1F, 0x10, 0x1E, 0x10, 0x1F    ; 7 = E
+   100 000000ED 0001020003FF        <1> w_catch: db 0, 1, 2, 0, 3, 0xFF            ; C A T C H  (0xFF = end)
+   101 000000F3 0400050607FF        <1> w_score: db 4, 0, 5, 6, 7, 0xFF            ; S C O R E
+   102                              <1> 
+   103                              <1> ; ------------------------------------------------------------
+   104                              <1> ; Strings (null terminated). *_len = length without the zero.
+   105                              <1> ; ------------------------------------------------------------
+   106 000000F9 48204F205720202054- <1> s_how:      db 'H O W   T O   P L A Y', 0
+   107 00000102 204F20202050204C20- <1>
+   108 0000010B 41205900            <1>
+   109                              <1> s_how_len   equ $ - s_how - 1
+   110 0000010F 412046616C6C696E67- <1> s_sub:      db 'A Falling Object Collection Game', 0
+   111 00000118 204F626A6563742043- <1>
+   112 00000121 6F6C6C656374696F6E- <1>
+   113 0000012A 2047616D6500        <1>
+   114                              <1> s_sub_len   equ $ - s_sub - 1
+   115 00000130 434154434820544845- <1> s_hdr1:     db 'CATCH THESE TO SCORE:', 0
+   116 00000139 534520544F2053434F- <1>
+   117 00000142 52453A00            <1>
+   118 00000146 41564F494420544845- <1> s_hdr2:     db 'AVOID THESE (THEY END THE GAME):', 0
+   119 0000014F 534520285448455920- <1>
+   120 00000158 454E44205448452047- <1>
+   121 00000161 414D45293A00        <1>
+   122 00000167 436F696E20203D2035- <1> s_coin:     db 'Coin  = 5 pts', 0
+   123 00000170 2070747300          <1>
+   124 00000175 4170706C65203D2031- <1> s_apple:    db 'Apple = 10 pts', 0
+   125 0000017E 302070747300        <1>
+   126 00000184 5374617220203D2031- <1> s_star:     db 'Star  = 15 pts', 0
+   127 0000018D 352070747300        <1>
+   128 00000193 426F6D6220203D2047- <1> s_bomb:     db 'Bomb  = GAME OVER', 0
+   129 0000019C 414D45204F56455200  <1>
+   130 000001A5 43726F7373203D2047- <1> s_cross:    db 'Cross = GAME OVER', 0
+   131 000001AE 414D45204F56455200  <1>
+   132 000001B7 4261736B6574203D20- <1> s_basket:   db 'Basket = YOU', 0
+   133 000001C0 594F5500            <1>
+   134 000001C4 55736520746865204C- <1> s_inst1:    db 'Use the LEFT / RIGHT arrow keys to move the basket', 0
+   135 000001CD 454654202F20524947- <1>
+   136 000001D6 4854206172726F7720- <1>
+   137 000001DF 6B65797320746F206D- <1>
+   138 000001E8 6F7665207468652062- <1>
+   139 000001F1 61736B657400        <1>
+   140                              <1> s_inst1_len equ $ - s_inst1 - 1
+   141 000001F7 436174636820746865- <1> s_inst2:    db 'Catch the coins, apples and stars to score points', 0
+   142 00000200 20636F696E732C2061- <1>
+   143 00000209 70706C657320616E64- <1>
+   144 00000212 20737461727320746F- <1>
+   145 0000021B 2073636F726520706F- <1>
+   146 00000224 696E747300          <1>
+   147                              <1> s_inst2_len equ $ - s_inst2 - 1
+   148 00000229 436174636820612062- <1> s_inst3:    db 'Catch a bomb or a cross and the game is over!', 0
+   149 00000232 6F6D62206F72206120- <1>
+   150 0000023B 63726F737320616E64- <1>
+   151 00000244 207468652067616D65- <1>
+   152 0000024D 206973206F76657221- <1>
+   153 00000256 00                  <1>
+   154                              <1> s_inst3_len equ $ - s_inst3 - 1
+   155 00000257 507265737320454E54- <1> s_enter:    db 'Press ENTER to Start', 0
+   156 00000260 455220746F20537461- <1>
+   157 00000269 727400              <1>
+   158                              <1> s_enter_len equ $ - s_enter - 1
+   159 0000026C 507265737320454E54- <1> s_play:     db 'Press ENTER to Play', 0
+   160 00000275 455220746F20506C61- <1>
+   161 0000027E 7900                <1>
+   162                              <1> s_play_len equ $ - s_play - 1
+   163 00000280 53434F52453A00      <1> s_score:    db 'SCORE:', 0
+   164 00000287 54494D453A00        <1> s_time:     db 'TIME:', 0
+   165 0000028D 434154434820262053- <1> s_game:     db 'CATCH & SCORE', 0
+   166 00000296 434F524500          <1>
+   167                              <1> s_game_len  equ $ - s_game - 1
+   168 0000029B 436F696E3D35202020- <1> s_legend:   db 'Coin=5   Apple=10   Star=15   Bomb / Cross = GAME OVER', 0
+   169 000002A4 4170706C653D313020- <1>
+   170 000002AD 2020537461723D3135- <1>
+   171 000002B6 202020426F6D62202F- <1>
+   172 000002BF 2043726F7373203D20- <1>
+   173 000002C8 47414D45204F564552- <1>
+   174 000002D1 00                  <1>
+   175                              <1> s_legend_len equ $ - s_legend - 1
+   176 000002D2 472041204D20452020- <1> s_over:     db 'G A M E   O V E R', 0
+   177 000002DB 204F20562045205200  <1>
+   178                              <1> s_over_len  equ $ - s_over - 1
+   179 000002E4 5468652074696D6520- <1> s_timeup:   db 'The time is up!', 0
+   180 000002ED 69732075702100      <1>
+   181                              <1> s_timeup_len equ $ - s_timeup - 1
+   182 000002F4 596F75206361756768- <1> s_hit:      db 'You caught a bomb or a cross!', 0
+   183 000002FD 74206120626F6D6220- <1>
+   184 00000306 6F7220612063726F73- <1>
+   185 0000030F 732100              <1>
+   186                              <1> s_hit_len   equ $ - s_hit - 1
+   187 00000312 46494E414C2053434F- <1> s_final:    db 'FINAL SCORE:', 0
+   188 0000031B 52453A00            <1>
+   189 0000031F 507265737320454E54- <1> s_exit:     db 'Press ENTER to exit', 0
+   190 00000328 455220746F20657869- <1>
+   191 00000331 7400                <1>
+   192                              <1> s_exit_len  equ $ - s_exit - 1
+   193                                  %include "video.asm"
+   194                              <1> ; ============================================================
+   195                              <1> ; video.asm - screen / drawing subroutines
+   196                              <1> ; (unchanged from Phase I, except printnum now uses DIV and
+   197                              <1> ;  the new eraseobj helper)
+   198                              <1> ; ============================================================
+   199                              <1> 
+   200                              <1> ; ------------------------------------------------------------
+   201                              <1> ; fillrect - fills a rectangle of screen cells with one cell
+   202                              <1> ; Parameters (pushed in this order): top, left, height, width,
+   203                              <1> ;   cell (high byte attribute, low byte character).
+   204                              <1> ; height and width must be at least 1.
+   205                              <1> ; ------------------------------------------------------------
+   206 00000333 55                  <1> fillrect:   push bp
+   207 00000334 89E5                <1>             mov bp, sp                  ; [bp+12]=top  [bp+10]=left
+   208 00000336 50                  <1>             push ax                     ; [bp+8]=height [bp+6]=width
+   209 00000337 53                  <1>             push bx                     ; [bp+4]=cell
+   210 00000338 51                  <1>             push cx
+   211 00000339 52                  <1>             push dx
+   212 0000033A 57                  <1>             push di
+   213 0000033B 06                  <1>             push es
+   214 0000033C B800B8              <1>             mov ax, 0xb800
+   215 0000033F 8EC0                <1>             mov es, ax                  ; es -> video memory
+   216 00000341 B050                <1>             mov al, 80                  ; columns per row
+   217 00000343 F6660C              <1>             mul byte [bp+12]            ; ax = top * 80
+   218 00000346 03460A              <1>             add ax, [bp+10]             ; + left
+   219 00000349 D1E0                <1>             shl ax, 1                   ; two bytes per cell
+   220 0000034B 89C7                <1>             mov di, ax                  ; di = offset of first cell
+   221 0000034D 8B5608              <1>             mov dx, [bp+8]              ; rows left to fill
+   222 00000350 8B4604              <1>             mov ax, [bp+4]              ; ax = cell to write
+   223 00000353 8B4E06              <1> fr_row:     mov cx, [bp+6]              ; columns in this row
+   224 00000356 89FB                <1>             mov bx, di                  ; bx = start of this row
+   225 00000358 268907              <1> fr_col:     mov [es:bx], ax             ; write one cell
+   226 0000035B 81C30200            <1>             add bx, 2                   ; next cell
+   227 0000035F 49                  <1>             dec cx
+   228 00000360 75F6                <1>             jnz fr_col
+   229 00000362 81C7A000            <1>             add di, 160                 ; next screen row
+   230 00000366 4A                  <1>             dec dx
+   231 00000367 75EA                <1>             jnz fr_row
+   232 00000369 07                  <1>             pop es
+   233 0000036A 5F                  <1>             pop di
+   234 0000036B 5A                  <1>             pop dx
+   235 0000036C 59                  <1>             pop cx
+   236 0000036D 5B                  <1>             pop bx
+   237 0000036E 58                  <1>             pop ax
+   238 0000036F 89EC                <1>             mov sp, bp
+   239 00000371 5D                  <1>             pop bp
+   240 00000372 C20A00              <1>             ret 10
+   241                              <1> 
+   242                              <1> ; ------------------------------------------------------------
+   243                              <1> ; clrscr - clears the whole screen (no parameters)
+   244                              <1> ; ------------------------------------------------------------
+   245 00000375 55                  <1> clrscr:     push bp
+   246 00000376 89E5                <1>             mov bp, sp
+   247 00000378 50                  <1>             push ax
+   248 00000379 B80000              <1>             mov ax, 0
+   249 0000037C 50                  <1>             push ax                     ; top = 0
+   250 0000037D 50                  <1>             push ax                     ; left = 0
+   251 0000037E B81900              <1>             mov ax, 25
+   252 00000381 50                  <1>             push ax                     ; height = 25
+   253 00000382 B85000              <1>             mov ax, 80
+   254 00000385 50                  <1>             push ax                     ; width = 80
+   255 00000386 B82007              <1>             mov ax, 0x0720              ; space, grey on black
+   256 00000389 50                  <1>             push ax
+   257 0000038A E8A6FF              <1>             call fillrect
+   258 0000038D 58                  <1>             pop ax
+   259 0000038E 89EC                <1>             mov sp, bp
+   260 00000390 5D                  <1>             pop bp
+   261 00000391 C3                  <1>             ret
+   262                              <1> 
+   263                              <1> ; ------------------------------------------------------------
+   264                              <1> ; drawborder - double line yellow border around the screen
+   265                              <1> ; (no parameters)
+   266                              <1> ; ------------------------------------------------------------
+   267 00000392 55                  <1> drawborder: push bp
+   268 00000393 89E5                <1>             mov bp, sp
+   269 00000395 50                  <1>             push ax
+   270                              <1>             ; top line
+   271 00000396 B80000              <1>             mov ax, 0
+   272 00000399 50                  <1>             push ax
+   273 0000039A 50                  <1>             push ax
+   274 0000039B B80100              <1>             mov ax, 1
+   275 0000039E 50                  <1>             push ax
+   276 0000039F B85000              <1>             mov ax, 80
+   277 000003A2 50                  <1>             push ax
+   278 000003A3 B8CD0E              <1>             mov ax, 0x0ECD
+   279 000003A6 50                  <1>             push ax
+   280 000003A7 E889FF              <1>             call fillrect
+   281                              <1>             ; bottom line
+   282 000003AA B81800              <1>             mov ax, 24
+   283 000003AD 50                  <1>             push ax
+   284 000003AE B80000              <1>             mov ax, 0
+   285 000003B1 50                  <1>             push ax
+   286 000003B2 B80100              <1>             mov ax, 1
+   287 000003B5 50                  <1>             push ax
+   288 000003B6 B85000              <1>             mov ax, 80
+   289 000003B9 50                  <1>             push ax
+   290 000003BA B8CD0E              <1>             mov ax, 0x0ECD
+   291 000003BD 50                  <1>             push ax
+   292 000003BE E872FF              <1>             call fillrect
+   293                              <1>             ; left line
+   294 000003C1 B80100              <1>             mov ax, 1
+   295 000003C4 50                  <1>             push ax
+   296 000003C5 B80000              <1>             mov ax, 0
+   297 000003C8 50                  <1>             push ax
+   298 000003C9 B81700              <1>             mov ax, 23
+   299 000003CC 50                  <1>             push ax
+   300 000003CD B80100              <1>             mov ax, 1
+   301 000003D0 50                  <1>             push ax
+   302 000003D1 B8BA0E              <1>             mov ax, 0x0EBA
+   303 000003D4 50                  <1>             push ax
+   304 000003D5 E85BFF              <1>             call fillrect
+   305                              <1>             ; right line
+   306 000003D8 B80100              <1>             mov ax, 1
+   307 000003DB 50                  <1>             push ax
+   308 000003DC B84F00              <1>             mov ax, 79
+   309 000003DF 50                  <1>             push ax
+   310 000003E0 B81700              <1>             mov ax, 23
+   311 000003E3 50                  <1>             push ax
+   312 000003E4 B80100              <1>             mov ax, 1
+   313 000003E7 50                  <1>             push ax
+   314 000003E8 B8BA0E              <1>             mov ax, 0x0EBA
+   315 000003EB 50                  <1>             push ax
+   316 000003EC E844FF              <1>             call fillrect
+   317                              <1>             ; top left corner
+   318 000003EF B80000              <1>             mov ax, 0
+   319 000003F2 50                  <1>             push ax
+   320 000003F3 50                  <1>             push ax
+   321 000003F4 B80100              <1>             mov ax, 1
+   322 000003F7 50                  <1>             push ax
+   323 000003F8 50                  <1>             push ax
+   324 000003F9 B8C90E              <1>             mov ax, 0x0EC9
+   325 000003FC 50                  <1>             push ax
+   326 000003FD E833FF              <1>             call fillrect
+   327                              <1>             ; top right corner
+   328 00000400 B80000              <1>             mov ax, 0
+   329 00000403 50                  <1>             push ax
+   330 00000404 B84F00              <1>             mov ax, 79
+   331 00000407 50                  <1>             push ax
+   332 00000408 B80100              <1>             mov ax, 1
+   333 0000040B 50                  <1>             push ax
+   334 0000040C 50                  <1>             push ax
+   335 0000040D B8BB0E              <1>             mov ax, 0x0EBB
+   336 00000410 50                  <1>             push ax
+   337 00000411 E81FFF              <1>             call fillrect
+   338                              <1>             ; bottom left corner
+   339 00000414 B81800              <1>             mov ax, 24
+   340 00000417 50                  <1>             push ax
+   341 00000418 B80000              <1>             mov ax, 0
+   342 0000041B 50                  <1>             push ax
+   343 0000041C B80100              <1>             mov ax, 1
+   344 0000041F 50                  <1>             push ax
+   345 00000420 50                  <1>             push ax
+   346 00000421 B8C80E              <1>             mov ax, 0x0EC8
+   347 00000424 50                  <1>             push ax
+   348 00000425 E80BFF              <1>             call fillrect
+   349                              <1>             ; bottom right corner
+   350 00000428 B81800              <1>             mov ax, 24
+   351 0000042B 50                  <1>             push ax
+   352 0000042C B84F00              <1>             mov ax, 79
+   353 0000042F 50                  <1>             push ax
+   354 00000430 B80100              <1>             mov ax, 1
+   355 00000433 50                  <1>             push ax
+   356 00000434 50                  <1>             push ax
+   357 00000435 B8BC0E              <1>             mov ax, 0x0EBC
+   358 00000438 50                  <1>             push ax
+   359 00000439 E8F7FE              <1>             call fillrect
+   360 0000043C 58                  <1>             pop ax
+   361 0000043D 89EC                <1>             mov sp, bp
+   362 0000043F 5D                  <1>             pop bp
+   363 00000440 C3                  <1>             ret
+   364                              <1> 
+   365                              <1> ; ------------------------------------------------------------
+   366                              <1> ; printstr - prints a null terminated string
+   367                              <1> ; Parameters: row, column, attribute, address of string
+   368                              <1> ; ------------------------------------------------------------
+   369 00000441 55                  <1> printstr:   push bp
+   370 00000442 89E5                <1>             mov bp, sp                  ; [bp+10]=row [bp+8]=col
+   371 00000444 50                  <1>             push ax                     ; [bp+6]=attr [bp+4]=string
+   372 00000445 52                  <1>             push dx
+   373 00000446 56                  <1>             push si
+   374 00000447 57                  <1>             push di
+   375 00000448 06                  <1>             push es
+   376 00000449 B800B8              <1>             mov ax, 0xb800
+   377 0000044C 8EC0                <1>             mov es, ax
+   378 0000044E B050                <1>             mov al, 80
+   379 00000450 F6660A              <1>             mul byte [bp+10]            ; ax = row * 80
+   380 00000453 034608              <1>             add ax, [bp+8]              ; + column
+   381 00000456 D1E0                <1>             shl ax, 1
+   382 00000458 89C7                <1>             mov di, ax                  ; di = screen offset
+   383 0000045A 8B7604              <1>             mov si, [bp+4]              ; si = string
+   384 0000045D 8A7606              <1>             mov dh, [bp+6]              ; dh = attribute
+   385 00000460 8A14                <1> ps_next:    mov dl, [si]                ; next character
+   386 00000462 80FA00              <1>             cmp dl, 0
+   387 00000465 740D                <1>             je ps_done                  ; zero ends the string
+   388 00000467 268915              <1>             mov [es:di], dx             ; attribute:character
+   389 0000046A 81C70200            <1>             add di, 2
+   390 0000046E 81C60100            <1>             add si, 1
+   391 00000472 EBEC                <1>             jmp ps_next
+   392 00000474 07                  <1> ps_done:    pop es
+   393 00000475 5F                  <1>             pop di
+   394 00000476 5E                  <1>             pop si
+   395 00000477 5A                  <1>             pop dx
+   396 00000478 58                  <1>             pop ax
+   397 00000479 89EC                <1>             mov sp, bp
+   398 0000047B 5D                  <1>             pop bp
+   399 0000047C C20800              <1>             ret 8
+   400                              <1> 
+   401                              <1> ; ------------------------------------------------------------
+   402                              <1> ; printnum - prints an unsigned decimal number using DIV
+   403                              <1> ; (the number printing algorithm of the book: divide by 10,
+   404                              <1> ;  save the remainder digits on the stack, pop them back in
+   405                              <1> ;  the correct order)
+   406                              <1> ; Parameters: row, column, attribute, value, number of digits
+   407                              <1> ;             (leading zeros are printed)
+   408                              <1> ; ------------------------------------------------------------
+   409 0000047F 55                  <1> printnum:   push bp
+   410 00000480 89E5                <1>             mov bp, sp                  ; [bp+12]=row [bp+10]=col
+   411 00000482 50                  <1>             push ax                     ; [bp+8]=attr [bp+6]=value
+   412 00000483 53                  <1>             push bx                     ; [bp+4]=digits
+   413 00000484 51                  <1>             push cx
+   414 00000485 52                  <1>             push dx
+   415 00000486 57                  <1>             push di
+   416 00000487 06                  <1>             push es
+   417 00000488 B800B8              <1>             mov ax, 0xb800
+   418 0000048B 8EC0                <1>             mov es, ax
+   419 0000048D B050                <1>             mov al, 80
+   420 0000048F F6660C              <1>             mul byte [bp+12]            ; ax = row * 80
+   421 00000492 03460A              <1>             add ax, [bp+10]             ; + column
+   422 00000495 D1E0                <1>             shl ax, 1
+   423 00000497 89C7                <1>             mov di, ax                  ; di = screen offset
+   424 00000499 8B4606              <1>             mov ax, [bp+6]              ; ax = value
+   425 0000049C BB0A00              <1>             mov bx, 10                  ; base 10 for division
+   426 0000049F 8B4E04              <1>             mov cx, [bp+4]              ; one loop per digit
+   427 000004A2 BA0000              <1> pn_div:     mov dx, 0                   ; zero upper half of dividend
+   428 000004A5 F7F3                <1>             div bx                      ; ax = quotient, dx = remainder
+   429 000004A7 80C230              <1>             add dl, 0x30                ; digit -> ASCII
+   430 000004AA 52                  <1>             push dx                     ; save digit on stack
+   431 000004AB E2F5                <1>             loop pn_div
+   432 000004AD 8B4E04              <1>             mov cx, [bp+4]              ; digits to show
+   433 000004B0 5A                  <1> pn_show:    pop dx                      ; digits come out left to right
+   434 000004B1 8A7608              <1>             mov dh, [bp+8]              ; attribute
+   435 000004B4 268915              <1>             mov [es:di], dx
+   436 000004B7 81C70200            <1>             add di, 2
+   437 000004BB E2F3                <1>             loop pn_show
+   438 000004BD 07                  <1>             pop es
+   439 000004BE 5F                  <1>             pop di
+   440 000004BF 5A                  <1>             pop dx
+   441 000004C0 59                  <1>             pop cx
+   442 000004C1 5B                  <1>             pop bx
+   443 000004C2 58                  <1>             pop ax
+   444 000004C3 89EC                <1>             mov sp, bp
+   445 000004C5 5D                  <1>             pop bp
+   446 000004C6 C20A00              <1>             ret 10
+   447                              <1> 
+   448                              <1> ; ------------------------------------------------------------
+   449                              <1> ; drawobj - draws a 3x3 object (9 words, row by row)
+   450                              <1> ; Parameters: row, column (top-left cell), address of sprite
+   451                              <1> ; ------------------------------------------------------------
+   452 000004C9 55                  <1> drawobj:    push bp
+   453 000004CA 89E5                <1>             mov bp, sp                  ; [bp+8]=row [bp+6]=col
+   454 000004CC 50                  <1>             push ax                     ; [bp+4]=sprite
+   455 000004CD 53                  <1>             push bx
+   456 000004CE 51                  <1>             push cx
+   457 000004CF 52                  <1>             push dx
+   458 000004D0 56                  <1>             push si
+   459 000004D1 57                  <1>             push di
+   460 000004D2 06                  <1>             push es
+   461 000004D3 B800B8              <1>             mov ax, 0xb800
+   462 000004D6 8EC0                <1>             mov es, ax
+   463 000004D8 B050                <1>             mov al, 80
+   464 000004DA F66608              <1>             mul byte [bp+8]             ; ax = row * 80
+   465 000004DD 034606              <1>             add ax, [bp+6]
+   466 000004E0 D1E0                <1>             shl ax, 1
+   467 000004E2 89C7                <1>             mov di, ax                  ; di = offset of top-left
+   468 000004E4 8B7604              <1>             mov si, [bp+4]              ; si = sprite data
+   469 000004E7 BA0300              <1>             mov dx, 3                   ; 3 object rows
+   470 000004EA B90300              <1> do_row:     mov cx, 3                   ; 3 object columns
+   471 000004ED 89FB                <1>             mov bx, di
+   472 000004EF 8B04                <1> do_col:     mov ax, [si]                ; next cell of sprite
+   473 000004F1 3D0000              <1>             cmp ax, 0
+   474 000004F4 7403                <1>             je do_skip                  ; 0 = transparent
+   475 000004F6 268907              <1>             mov [es:bx], ax
+   476 000004F9 81C30200            <1> do_skip:    add bx, 2
+   477 000004FD 81C60200            <1>             add si, 2
+   478 00000501 49                  <1>             dec cx
+   479 00000502 75EB                <1>             jnz do_col
+   480 00000504 81C7A000            <1>             add di, 160                 ; next screen row
+   481 00000508 4A                  <1>             dec dx
+   482 00000509 75DF                <1>             jnz do_row
+   483 0000050B 07                  <1>             pop es
+   484 0000050C 5F                  <1>             pop di
+   485 0000050D 5E                  <1>             pop si
+   486 0000050E 5A                  <1>             pop dx
+   487 0000050F 59                  <1>             pop cx
+   488 00000510 5B                  <1>             pop bx
+   489 00000511 58                  <1>             pop ax
+   490 00000512 89EC                <1>             mov sp, bp
+   491 00000514 5D                  <1>             pop bp
+   492 00000515 C20600              <1>             ret 6
+   493                              <1> 
+   494                              <1> ; ------------------------------------------------------------
+   495                              <1> ; eraseobj - blanks the 3x3 space of an object
+   496                              <1> ; Parameters: row, column (top-left cell)
+   497                              <1> ; ------------------------------------------------------------
+   498 00000518 55                  <1> eraseobj:   push bp
+   499 00000519 89E5                <1>             mov bp, sp                  ; [bp+6]=row [bp+4]=col
+   500 0000051B 50                  <1>             push ax
+   501 0000051C FF7606              <1>             push word [bp+6]            ; top
+   502 0000051F FF7604              <1>             push word [bp+4]            ; left
+   503 00000522 B80300              <1>             mov ax, 3
+   504 00000525 50                  <1>             push ax                     ; height = 3
+   505 00000526 50                  <1>             push ax                     ; width = 3
+   506 00000527 B82007              <1>             mov ax, 0x0720              ; blank, grey on black
+   507 0000052A 50                  <1>             push ax
+   508 0000052B E805FE              <1>             call fillrect
+   509 0000052E 58                  <1>             pop ax
+   510 0000052F 89EC                <1>             mov sp, bp
+   511 00000531 5D                  <1>             pop bp
+   512 00000532 C20400              <1>             ret 4
+   513                              <1> 
+   514                              <1> ; ------------------------------------------------------------
+   515                              <1> ; drawletter - draws one big 5x5 letter. Every pixel is a full
+   516                              <1> ; block 2 cells wide, so a letter covers 5 rows x 10 columns.
+   517                              <1> ; Parameters: row, column, attribute, address of 5-byte shape
+   518                              <1> ; Local: [bp-2] = pixel rows still to draw
+   519                              <1> ; ------------------------------------------------------------
+   520 00000535 55                  <1> drawletter: push bp
+   521 00000536 89E5                <1>             mov bp, sp                  ; [bp+10]=row [bp+8]=col
+   522 00000538 81EC0200            <1>             sub sp, 2                   ; [bp+6]=attr [bp+4]=shape
+   523 0000053C 50                  <1>             push ax
+   524 0000053D 53                  <1>             push bx
+   525 0000053E 51                  <1>             push cx
+   526 0000053F 52                  <1>             push dx
+   527 00000540 56                  <1>             push si
+   528 00000541 57                  <1>             push di
+   529 00000542 06                  <1>             push es
+   530 00000543 B800B8              <1>             mov ax, 0xb800
+   531 00000546 8EC0                <1>             mov es, ax
+   532 00000548 B050                <1>             mov al, 80
+   533 0000054A F6660A              <1>             mul byte [bp+10]            ; ax = row * 80
+   534 0000054D 034608              <1>             add ax, [bp+8]              ; + column
+   535 00000550 D1E0                <1>             shl ax, 1
+   536 00000552 89C7                <1>             mov di, ax                  ; di = start of letter row
+   537 00000554 8B7604              <1>             mov si, [bp+4]              ; si = shape bytes
+   538 00000557 8A7606              <1>             mov dh, [bp+6]              ; dh = colour
+   539 0000055A B2DB                <1>             mov dl, 0xDB                ; dl = full block
+   540 0000055C C746FE0500          <1>             mov word [bp-2], 5          ; 5 pixel rows
+   541 00000561 8A04                <1> dlt_row:    mov al, [si]                ; al = pixels of this row
+   542 00000563 89FB                <1>             mov bx, di                  ; bx = screen pointer
+   543 00000565 B90500              <1>             mov cx, 5                   ; 5 pixels per row
+   544 00000568 A810                <1> dlt_pix:    test al, 0x10               ; is the left pixel set?
+   545 0000056A 7407                <1>             jz dlt_skip
+   546 0000056C 268917              <1>             mov [es:bx], dx             ; pixel = two block cells
+   547 0000056F 26895702            <1>             mov [es:bx+2], dx
+   548 00000573 81C30400            <1> dlt_skip:   add bx, 4                   ; next pixel (2 cells)
+   549 00000577 D0E0                <1>             shl al, 1                   ; bring next pixel to bit 4
+   550 00000579 49                  <1>             dec cx
+   551 0000057A 75EC                <1>             jnz dlt_pix
+   552 0000057C 81C60100            <1>             add si, 1                   ; next shape byte
+   553 00000580 81C7A000            <1>             add di, 160                 ; next screen row
+   554 00000584 816EFE0100          <1>             sub word [bp-2], 1
+   555 00000589 75D6                <1>             jnz dlt_row
+   556 0000058B 07                  <1>             pop es
+   557 0000058C 5F                  <1>             pop di
+   558 0000058D 5E                  <1>             pop si
+   559 0000058E 5A                  <1>             pop dx
+   560 0000058F 59                  <1>             pop cx
+   561 00000590 5B                  <1>             pop bx
+   562 00000591 58                  <1>             pop ax
+   563 00000592 89EC                <1>             mov sp, bp
+   564 00000594 5D                  <1>             pop bp
+   565 00000595 C20800              <1>             ret 8
+   566                              <1> 
+   567                              <1> ; ------------------------------------------------------------
+   568                              <1> ; drawword - draws a word of big letters, left to right
+   569                              <1> ; Parameters: row, column, attribute, address of word,
+   570                              <1> ;             address of font
+   571                              <1> ; The word is a list of letter numbers ended by 0xFF.
+   572                              <1> ; Local: [bp-2] = column of the next letter
+   573                              <1> ; ------------------------------------------------------------
+   574 00000598 55                  <1> drawword:   push bp
+   575 00000599 89E5                <1>             mov bp, sp                  ; [bp+12]=row [bp+10]=col
+   576 0000059B 81EC0200            <1>             sub sp, 2                   ; [bp+8]=attr [bp+6]=word
+   577 0000059F 50                  <1>             push ax                     ; [bp+4]=font
+   578 000005A0 53                  <1>             push bx
+   579 000005A1 56                  <1>             push si
+   580 000005A2 8B460A              <1>             mov ax, [bp+10]
+   581 000005A5 8946FE              <1>             mov [bp-2], ax              ; first letter column
+   582 000005A8 8B7606              <1>             mov si, [bp+6]              ; si = letter numbers
+   583 000005AB 8A04                <1> dw_next:    mov al, [si]
+   584 000005AD 3CFF                <1>             cmp al, 0xFF
+   585 000005AF 7425                <1>             je dw_done                  ; 0xFF ends the word
+   586 000005B1 B400                <1>             mov ah, 0
+   587 000005B3 89C3                <1>             mov bx, ax
+   588 000005B5 D1E3                <1>             shl bx, 1
+   589 000005B7 D1E3                <1>             shl bx, 1                   ; bx = number * 4
+   590 000005B9 01C3                <1>             add bx, ax                  ; bx = number * 5
+   591 000005BB 035E04              <1>             add bx, [bp+4]              ; + font = this letter's shape
+   592 000005BE FF760C              <1>             push word [bp+12]           ; row
+   593 000005C1 FF76FE              <1>             push word [bp-2]            ; column
+   594 000005C4 FF7608              <1>             push word [bp+8]            ; colour
+   595 000005C7 53                  <1>             push bx                     ; shape address
+   596 000005C8 E86AFF              <1>             call drawletter
+   597 000005CB 8146FE0B00          <1>             add word [bp-2], 11         ; 10 columns + 1 gap
+   598 000005D0 81C60100            <1>             add si, 1
+   599 000005D4 EBD5                <1>             jmp dw_next
+   600 000005D6 5E                  <1> dw_done:    pop si
+   601 000005D7 5B                  <1>             pop bx
+   602 000005D8 58                  <1>             pop ax
+   603 000005D9 89EC                <1>             mov sp, bp
+   604 000005DB 5D                  <1>             pop bp
+   605 000005DC C20A00              <1>             ret 10
+   606                              <1> 
+   607                              <1> ; ------------------------------------------------------------
+   608                              <1> ; delay - busy wait, about (count * 65536) loop iterations
+   609                              <1> ; Parameter: count
+   610                              <1> ; ------------------------------------------------------------
+   611 000005DF 55                  <1> delay:      push bp
+   612 000005E0 89E5                <1>             mov bp, sp
+   613 000005E2 53                  <1>             push bx
+   614 000005E3 51                  <1>             push cx
+   615 000005E4 8B5E04              <1>             mov bx, [bp+4]              ; outer count
+   616 000005E7 B90000              <1> dl_outer:   mov cx, 0                   ; 0 -> 65536 inner rounds
+   617 000005EA 49                  <1> dl_inner:   dec cx
+   618 000005EB 75FD                <1>             jnz dl_inner
+   619 000005ED 4B                  <1>             dec bx
+   620 000005EE 75F7                <1>             jnz dl_outer
+   621 000005F0 59                  <1>             pop cx
+   622 000005F1 5B                  <1>             pop bx
+   623 000005F2 89EC                <1>             mov sp, bp
+   624 000005F4 5D                  <1>             pop bp
+   625 000005F5 C20200              <1>             ret 2
+   626                              <1> 
+   627                              <1> ; ------------------------------------------------------------
+   628                              <1> ; waitenter - waits until the Enter key (ASCII 13) is pressed
+   629                              <1> ; (uses BIOS keyboard service INT 16h / AH=0)
+   630                              <1> ; ------------------------------------------------------------
+   631 000005F8 55                  <1> waitenter:  push bp
+   632 000005F9 89E5                <1>             mov bp, sp
+   633 000005FB 50                  <1>             push ax
+   634 000005FC B400                <1> we_again:   mov ah, 0
+   635 000005FE CD16                <1>             int 0x16
+   636 00000600 3C0D                <1>             cmp al, 13
+   637 00000602 75F8                <1>             jne we_again
+   638 00000604 58                  <1>             pop ax
+   639 00000605 89EC                <1>             mov sp, bp
+   640 00000607 5D                  <1>             pop bp
+   641 00000608 C3                  <1>             ret
+   642                                  %include "screens.asm"
+   643                              <1> ; ============================================================
+   644                              <1> ; screens.asm - start screen, instructions screen, end screen
+   645                              <1> ; (Phase I screens; each one is now a subroutine)
+   646                              <1> ; ============================================================
+   647                              <1> 
+   648                              <1> ; ------------------------------------------------------------
+   649                              <1> ; startscreen - big block letters "CATCH / SCORE"
+   650                              <1> ; ------------------------------------------------------------
+   651                              <1> startscreen:
+   652 00000609 E869FD              <1>             call clrscr
+   653 0000060C E883FD              <1>             call drawborder
+   654                              <1> 
+   655                              <1>             ; shadow of CATCH (one cell down and right)
+   656 0000060F B80300              <1>             mov ax, 3
+   657 00000612 50                  <1>             push ax                     ; row
+   658 00000613 B80400              <1>             mov ax, 4
+   659 00000616 50                  <1>             push ax                     ; column
+   660 00000617 B80100              <1>             mov ax, 0x01
+   661 0000061A 50                  <1>             push ax                     ; dark blue
+   662 0000061B B8[ED00]            <1>             mov ax, w_catch
+   663 0000061E 50                  <1>             push ax                     ; word = C A T C H
+   664 0000061F B8[C500]            <1>             mov ax, font
+   665 00000622 50                  <1>             push ax                     ; letter shapes
+   666 00000623 E872FF              <1>             call drawword
+   667                              <1>             ; CATCH in light blue
+   668 00000626 B80200              <1>             mov ax, 2
+   669 00000629 50                  <1>             push ax
+   670 0000062A B80300              <1>             mov ax, 3
+   671 0000062D 50                  <1>             push ax
+   672 0000062E B80900              <1>             mov ax, 0x09
+   673 00000631 50                  <1>             push ax
+   674 00000632 B8[ED00]            <1>             mov ax, w_catch
+   675 00000635 50                  <1>             push ax
+   676 00000636 B8[C500]            <1>             mov ax, font
+   677 00000639 50                  <1>             push ax
+   678 0000063A E85BFF              <1>             call drawword
+   679                              <1>             ; shadow of SCORE
+   680 0000063D B80900              <1>             mov ax, 9
+   681 00000640 50                  <1>             push ax
+   682 00000641 B81500              <1>             mov ax, 21
+   683 00000644 50                  <1>             push ax
+   684 00000645 B80600              <1>             mov ax, 0x06
+   685 00000648 50                  <1>             push ax                     ; brown
+   686 00000649 B8[F300]            <1>             mov ax, w_score
+   687 0000064C 50                  <1>             push ax
+   688 0000064D B8[C500]            <1>             mov ax, font
+   689 00000650 50                  <1>             push ax
+   690 00000651 E844FF              <1>             call drawword
+   691                              <1>             ; SCORE in yellow
+   692 00000654 B80800              <1>             mov ax, 8
+   693 00000657 50                  <1>             push ax
+   694 00000658 B81400              <1>             mov ax, 20
+   695 0000065B 50                  <1>             push ax
+   696 0000065C B80E00              <1>             mov ax, 0x0E
+   697 0000065F 50                  <1>             push ax
+   698 00000660 B8[F300]            <1>             mov ax, w_score
+   699 00000663 50                  <1>             push ax
+   700 00000664 B8[C500]            <1>             mov ax, font
+   701 00000667 50                  <1>             push ax
+   702 00000668 E82DFF              <1>             call drawword
+   703                              <1> 
+   704                              <1>             ; decoration: falling objects around the title
+   705 0000066B B80300              <1>             mov ax, 3
+   706 0000066E 50                  <1>             push ax
+   707 0000066F B84200              <1>             mov ax, 66
+   708 00000672 50                  <1>             push ax
+   709 00000673 B8[7D00]            <1>             mov ax, star
+   710 00000676 50                  <1>             push ax
+   711 00000677 E84FFE              <1>             call drawobj
+   712 0000067A B80300              <1>             mov ax, 3
+   713 0000067D 50                  <1>             push ax
+   714 0000067E B84800              <1>             mov ax, 72
+   715 00000681 50                  <1>             push ax
+   716 00000682 B8[5900]            <1>             mov ax, coin
+   717 00000685 50                  <1>             push ax
+   718 00000686 E840FE              <1>             call drawobj
+   719 00000689 B80900              <1>             mov ax, 9
+   720 0000068C 50                  <1>             push ax
+   721 0000068D B80600              <1>             mov ax, 6
+   722 00000690 50                  <1>             push ax
+   723 00000691 B8[6B00]            <1>             mov ax, apple
+   724 00000694 50                  <1>             push ax
+   725 00000695 E831FE              <1>             call drawobj
+   726 00000698 B80900              <1>             mov ax, 9
+   727 0000069B 50                  <1>             push ax
+   728 0000069C B80C00              <1>             mov ax, 12
+   729 0000069F 50                  <1>             push ax
+   730 000006A0 B8[8F00]            <1>             mov ax, bomb
+   731 000006A3 50                  <1>             push ax
+   732 000006A4 E822FE              <1>             call drawobj
+   733 000006A7 B81000              <1>             mov ax, 16
+   734 000006AA 50                  <1>             push ax
+   735 000006AB B80A00              <1>             mov ax, 10
+   736 000006AE 50                  <1>             push ax
+   737 000006AF B8[5900]            <1>             mov ax, coin
+   738 000006B2 50                  <1>             push ax
+   739 000006B3 E813FE              <1>             call drawobj
+   740 000006B6 B81000              <1>             mov ax, 16
+   741 000006B9 50                  <1>             push ax
+   742 000006BA B84400              <1>             mov ax, 68
+   743 000006BD 50                  <1>             push ax
+   744 000006BE B8[7D00]            <1>             mov ax, star
+   745 000006C1 50                  <1>             push ax
+   746 000006C2 E804FE              <1>             call drawobj
+   747 000006C5 B81300              <1>             mov ax, 19
+   748 000006C8 50                  <1>             push ax
+   749 000006C9 B81000              <1>             mov ax, 16
+   750 000006CC 50                  <1>             push ax
+   751 000006CD B8[8F00]            <1>             mov ax, bomb
+   752 000006D0 50                  <1>             push ax
+   753 000006D1 E8F5FD              <1>             call drawobj
+   754 000006D4 B81300              <1>             mov ax, 19
+   755 000006D7 50                  <1>             push ax
+   756 000006D8 B83C00              <1>             mov ax, 60
+   757 000006DB 50                  <1>             push ax
+   758 000006DC B8[A100]            <1>             mov ax, cross
+   759 000006DF 50                  <1>             push ax
+   760 000006E0 E8E6FD              <1>             call drawobj
+   761 000006E3 B81300              <1>             mov ax, 19
+   762 000006E6 50                  <1>             push ax
+   763 000006E7 B82600              <1>             mov ax, 38
+   764 000006EA 50                  <1>             push ax
+   765 000006EB B8[B300]            <1>             mov ax, basket
+   766 000006EE 50                  <1>             push ax
+   767 000006EF E8D7FD              <1>             call drawobj
+   768                              <1> 
+   769                              <1>             ; ground under the basket
+   770 000006F2 B81600              <1>             mov ax, 22
+   771 000006F5 50                  <1>             push ax
+   772 000006F6 B80100              <1>             mov ax, 1
+   773 000006F9 50                  <1>             push ax
+   774 000006FA B80100              <1>             mov ax, 1
+   775 000006FD 50                  <1>             push ax
+   776 000006FE B84E00              <1>             mov ax, 78
+   777 00000701 50                  <1>             push ax
+   778 00000702 B8DF06              <1>             mov ax, 0x06DF
+   779 00000705 50                  <1>             push ax
+   780 00000706 E82AFC              <1>             call fillrect
+   781                              <1> 
+   782                              <1>             ; tagline
+   783 00000709 B80F00              <1>             mov ax, 15
+   784 0000070C 50                  <1>             push ax
+   785 0000070D B81800              <1>             mov ax, (80 - s_sub_len) / 2
+   786 00000710 50                  <1>             push ax
+   787 00000711 B80B00              <1>             mov ax, 0x0B
+   788 00000714 50                  <1>             push ax
+   789 00000715 B8[0F01]            <1>             mov ax, s_sub
+   790 00000718 50                  <1>             push ax
+   791 00000719 E825FD              <1>             call printstr
+   792                              <1>             ; press enter prompt
+   793 0000071C B81200              <1>             mov ax, 18
+   794 0000071F 50                  <1>             push ax
+   795 00000720 B81E00              <1>             mov ax, (80 - s_enter_len) / 2
+   796 00000723 50                  <1>             push ax
+   797 00000724 B80F00              <1>             mov ax, 0x0F
+   798 00000727 50                  <1>             push ax
+   799 00000728 B8[5702]            <1>             mov ax, s_enter
+   800 0000072B 50                  <1>             push ax
+   801 0000072C E812FD              <1>             call printstr
+   802                              <1> 
+   803 0000072F E8C6FE              <1>             call waitenter              ; page 1 -> page 2 on Enter
+   804 00000732 C3                  <1>             ret
+   805                              <1> 
+   806                              <1> ; ------------------------------------------------------------
+   807                              <1> ; instrscreen - how to play
+   808                              <1> ; ------------------------------------------------------------
+   809                              <1> instrscreen:
+   810 00000733 E83FFC              <1>             call clrscr
+   811 00000736 E859FC              <1>             call drawborder
+   812                              <1> 
+   813                              <1>             ; page heading
+   814 00000739 B80200              <1>             mov ax, 2
+   815 0000073C 50                  <1>             push ax
+   816 0000073D B81D00              <1>             mov ax, (80 - s_how_len) / 2
+   817 00000740 50                  <1>             push ax
+   818 00000741 B80E00              <1>             mov ax, 0x0E
+   819 00000744 50                  <1>             push ax
+   820 00000745 B8[F900]            <1>             mov ax, s_how
+   821 00000748 50                  <1>             push ax
+   822 00000749 E8F5FC              <1>             call printstr
+   823                              <1> 
+   824                              <1>             ; header: score objects
+   825 0000074C B80500              <1>             mov ax, 5
+   826 0000074F 50                  <1>             push ax
+   827 00000750 B80E00              <1>             mov ax, 14
+   828 00000753 50                  <1>             push ax
+   829 00000754 B80A00              <1>             mov ax, 0x0A
+   830 00000757 50                  <1>             push ax
+   831 00000758 B8[3001]            <1>             mov ax, s_hdr1
+   832 0000075B 50                  <1>             push ax
+   833 0000075C E8E2FC              <1>             call printstr
+   834                              <1>             ; coin sprite + label
+   835 0000075F B80600              <1>             mov ax, 6
+   836 00000762 50                  <1>             push ax
+   837 00000763 B80E00              <1>             mov ax, 14
+   838 00000766 50                  <1>             push ax
+   839 00000767 B8[5900]            <1>             mov ax, coin
+   840 0000076A 50                  <1>             push ax
+   841 0000076B E85BFD              <1>             call drawobj
+   842 0000076E B80700              <1>             mov ax, 7
+   843 00000771 50                  <1>             push ax
+   844 00000772 B81200              <1>             mov ax, 18
+   845 00000775 50                  <1>             push ax
+   846 00000776 B80F00              <1>             mov ax, 0x0F
+   847 00000779 50                  <1>             push ax
+   848 0000077A B8[6701]            <1>             mov ax, s_coin
+   849 0000077D 50                  <1>             push ax
+   850 0000077E E8C0FC              <1>             call printstr
+   851                              <1>             ; apple sprite + label
+   852 00000781 B80600              <1>             mov ax, 6
+   853 00000784 50                  <1>             push ax
+   854 00000785 B82200              <1>             mov ax, 34
+   855 00000788 50                  <1>             push ax
+   856 00000789 B8[6B00]            <1>             mov ax, apple
+   857 0000078C 50                  <1>             push ax
+   858 0000078D E839FD              <1>             call drawobj
+   859 00000790 B80700              <1>             mov ax, 7
+   860 00000793 50                  <1>             push ax
+   861 00000794 B82600              <1>             mov ax, 38
+   862 00000797 50                  <1>             push ax
+   863 00000798 B80F00              <1>             mov ax, 0x0F
+   864 0000079B 50                  <1>             push ax
+   865 0000079C B8[7501]            <1>             mov ax, s_apple
+   866 0000079F 50                  <1>             push ax
+   867 000007A0 E89EFC              <1>             call printstr
+   868                              <1>             ; star sprite + label
+   869 000007A3 B80600              <1>             mov ax, 6
+   870 000007A6 50                  <1>             push ax
+   871 000007A7 B83600              <1>             mov ax, 54
+   872 000007AA 50                  <1>             push ax
+   873 000007AB B8[7D00]            <1>             mov ax, star
+   874 000007AE 50                  <1>             push ax
+   875 000007AF E817FD              <1>             call drawobj
+   876 000007B2 B80700              <1>             mov ax, 7
+   877 000007B5 50                  <1>             push ax
+   878 000007B6 B83A00              <1>             mov ax, 58
+   879 000007B9 50                  <1>             push ax
+   880 000007BA B80F00              <1>             mov ax, 0x0F
+   881 000007BD 50                  <1>             push ax
+   882 000007BE B8[8401]            <1>             mov ax, s_star
+   883 000007C1 50                  <1>             push ax
+   884 000007C2 E87CFC              <1>             call printstr
+   885                              <1> 
+   886                              <1>             ; header: game ending objects
+   887 000007C5 B80A00              <1>             mov ax, 10
+   888 000007C8 50                  <1>             push ax
+   889 000007C9 B80E00              <1>             mov ax, 14
+   890 000007CC 50                  <1>             push ax
+   891 000007CD B80C00              <1>             mov ax, 0x0C
+   892 000007D0 50                  <1>             push ax
+   893 000007D1 B8[4601]            <1>             mov ax, s_hdr2
+   894 000007D4 50                  <1>             push ax
+   895 000007D5 E869FC              <1>             call printstr
+   896                              <1>             ; bomb sprite + label
+   897 000007D8 B80B00              <1>             mov ax, 11
+   898 000007DB 50                  <1>             push ax
+   899 000007DC B81800              <1>             mov ax, 24
+   900 000007DF 50                  <1>             push ax
+   901 000007E0 B8[8F00]            <1>             mov ax, bomb
+   902 000007E3 50                  <1>             push ax
+   903 000007E4 E8E2FC              <1>             call drawobj
+   904 000007E7 B80C00              <1>             mov ax, 12
+   905 000007EA 50                  <1>             push ax
+   906 000007EB B81C00              <1>             mov ax, 28
+   907 000007EE 50                  <1>             push ax
+   908 000007EF B80F00              <1>             mov ax, 0x0F
+   909 000007F2 50                  <1>             push ax
+   910 000007F3 B8[9301]            <1>             mov ax, s_bomb
+   911 000007F6 50                  <1>             push ax
+   912 000007F7 E847FC              <1>             call printstr
+   913                              <1>             ; cross sprite + label
+   914 000007FA B80B00              <1>             mov ax, 11
+   915 000007FD 50                  <1>             push ax
+   916 000007FE B83000              <1>             mov ax, 48
+   917 00000801 50                  <1>             push ax
+   918 00000802 B8[A100]            <1>             mov ax, cross
+   919 00000805 50                  <1>             push ax
+   920 00000806 E8C0FC              <1>             call drawobj
+   921 00000809 B80C00              <1>             mov ax, 12
+   922 0000080C 50                  <1>             push ax
+   923 0000080D B83400              <1>             mov ax, 52
+   924 00000810 50                  <1>             push ax
+   925 00000811 B80F00              <1>             mov ax, 0x0F
+   926 00000814 50                  <1>             push ax
+   927 00000815 B8[A501]            <1>             mov ax, s_cross
+   928 00000818 50                  <1>             push ax
+   929 00000819 E825FC              <1>             call printstr
+   930                              <1> 
+   931                              <1>             ; player sprite + label
+   932 0000081C B80F00              <1>             mov ax, 15
+   933 0000081F 50                  <1>             push ax
+   934 00000820 B80E00              <1>             mov ax, 14
+   935 00000823 50                  <1>             push ax
+   936 00000824 B8[B300]            <1>             mov ax, basket
+   937 00000827 50                  <1>             push ax
+   938 00000828 E89EFC              <1>             call drawobj
+   939 0000082B B81000              <1>             mov ax, 16
+   940 0000082E 50                  <1>             push ax
+   941 0000082F B81200              <1>             mov ax, 18
+   942 00000832 50                  <1>             push ax
+   943 00000833 B80B00              <1>             mov ax, 0x0B
+   944 00000836 50                  <1>             push ax
+   945 00000837 B8[B701]            <1>             mov ax, s_basket
+   946 0000083A 50                  <1>             push ax
+   947 0000083B E803FC              <1>             call printstr
+   948                              <1> 
+   949                              <1>             ; instructions
+   950 0000083E B81200              <1>             mov ax, 18
+   951 00000841 50                  <1>             push ax
+   952 00000842 B80F00              <1>             mov ax, (80 - s_inst1_len) / 2
+   953 00000845 50                  <1>             push ax
+   954 00000846 B80700              <1>             mov ax, 0x07
+   955 00000849 50                  <1>             push ax
+   956 0000084A B8[C401]            <1>             mov ax, s_inst1
+   957 0000084D 50                  <1>             push ax
+   958 0000084E E8F0FB              <1>             call printstr
+   959 00000851 B81300              <1>             mov ax, 19
+   960 00000854 50                  <1>             push ax
+   961 00000855 B80F00              <1>             mov ax, (80 - s_inst2_len) / 2
+   962 00000858 50                  <1>             push ax
+   963 00000859 B80700              <1>             mov ax, 0x07
+   964 0000085C 50                  <1>             push ax
+   965 0000085D B8[F701]            <1>             mov ax, s_inst2
+   966 00000860 50                  <1>             push ax
+   967 00000861 E8DDFB              <1>             call printstr
+   968 00000864 B81400              <1>             mov ax, 20
+   969 00000867 50                  <1>             push ax
+   970 00000868 B81100              <1>             mov ax, (80 - s_inst3_len) / 2
+   971 0000086B 50                  <1>             push ax
+   972 0000086C B80700              <1>             mov ax, 0x07
+   973 0000086F 50                  <1>             push ax
+   974 00000870 B8[2902]            <1>             mov ax, s_inst3
+   975 00000873 50                  <1>             push ax
+   976 00000874 E8CAFB              <1>             call printstr
+   977                              <1> 
+   978                              <1>             ; press enter prompt
+   979 00000877 B81600              <1>             mov ax, 22
+   980 0000087A 50                  <1>             push ax
+   981 0000087B B81E00              <1>             mov ax, (80 - s_play_len) / 2
+   982 0000087E 50                  <1>             push ax
+   983 0000087F B80A00              <1>             mov ax, 0x0A
+   984 00000882 50                  <1>             push ax
+   985 00000883 B8[6C02]            <1>             mov ax, s_play
+   986 00000886 50                  <1>             push ax
+   987 00000887 E8B7FB              <1>             call printstr
+   988                              <1> 
+   989 0000088A E86BFD              <1>             call waitenter              ; page 2 -> game on Enter
+   990 0000088D C3                  <1>             ret
+   991                              <1> 
+   992                              <1> ; ------------------------------------------------------------
+   993                              <1> ; endscreen - game over, reason and final score
+   994                              <1> ; ------------------------------------------------------------
+   995 0000088E E8E4FA              <1> endscreen:  call clrscr
+   996 00000891 E8FEFA              <1>             call drawborder
+   997                              <1> 
+   998                              <1>             ; a bomb above the message
+   999 00000894 B80400              <1>             mov ax, 4
+  1000 00000897 50                  <1>             push ax
+  1001 00000898 B82600              <1>             mov ax, 38
+  1002 0000089B 50                  <1>             push ax
+  1003 0000089C B8[8F00]            <1>             mov ax, bomb
+  1004 0000089F 50                  <1>             push ax
+  1005 000008A0 E826FC              <1>             call drawobj
+  1006                              <1>             ; GAME OVER
+  1007 000008A3 B80800              <1>             mov ax, 8
+  1008 000008A6 50                  <1>             push ax
+  1009 000008A7 B81F00              <1>             mov ax, (80 - s_over_len) / 2
+  1010 000008AA 50                  <1>             push ax
+  1011 000008AB B80C00              <1>             mov ax, 0x0C
+  1012 000008AE 50                  <1>             push ax
+  1013 000008AF B8[D202]            <1>             mov ax, s_over
+  1014 000008B2 50                  <1>             push ax
+  1015 000008B3 E88BFB              <1>             call printstr
+  1016                              <1>             ; reason (time up or bomb / cross caught)
+  1017 000008B6 813E[0700]0000      <1>             cmp word [reason], 0
+  1018 000008BC 7516                <1>             jne es_hit
+  1019 000008BE B80A00              <1>             mov ax, 10
+  1020 000008C1 50                  <1>             push ax
+  1021 000008C2 B82000              <1>             mov ax, (80 - s_timeup_len) / 2
+  1022 000008C5 50                  <1>             push ax
+  1023 000008C6 B80E00              <1>             mov ax, 0x0E
+  1024 000008C9 50                  <1>             push ax
+  1025 000008CA B8[E402]            <1>             mov ax, s_timeup
+  1026 000008CD 50                  <1>             push ax
+  1027 000008CE E870FB              <1>             call printstr
+  1028 000008D1 E91300              <1>             jmp es_score
+  1029 000008D4 B80A00              <1> es_hit:     mov ax, 10
+  1030 000008D7 50                  <1>             push ax
+  1031 000008D8 B81900              <1>             mov ax, (80 - s_hit_len) / 2
+  1032 000008DB 50                  <1>             push ax
+  1033 000008DC B80E00              <1>             mov ax, 0x0E
+  1034 000008DF 50                  <1>             push ax
+  1035 000008E0 B8[F402]            <1>             mov ax, s_hit
+  1036 000008E3 50                  <1>             push ax
+  1037 000008E4 E85AFB              <1>             call printstr
+  1038                              <1> es_score:   ; FINAL SCORE: label (col 31) and value (col 44)
+  1039 000008E7 B80D00              <1>             mov ax, 13
+  1040 000008EA 50                  <1>             push ax
+  1041 000008EB B81F00              <1>             mov ax, 31
+  1042 000008EE 50                  <1>             push ax
+  1043 000008EF B80F00              <1>             mov ax, 0x0F
+  1044 000008F2 50                  <1>             push ax
+  1045 000008F3 B8[1203]            <1>             mov ax, s_final
+  1046 000008F6 50                  <1>             push ax
+  1047 000008F7 E847FB              <1>             call printstr
+  1048 000008FA B80D00              <1>             mov ax, 13
+  1049 000008FD 50                  <1>             push ax
+  1050 000008FE B82C00              <1>             mov ax, 44
+  1051 00000901 50                  <1>             push ax
+  1052 00000902 B80E00              <1>             mov ax, 0x0E
+  1053 00000905 50                  <1>             push ax
+  1054 00000906 FF36[0300]          <1>             push word [score]
+  1055 0000090A B80400              <1>             mov ax, 4
+  1056 0000090D 50                  <1>             push ax
+  1057 0000090E E86EFB              <1>             call printnum
+  1058                              <1>             ; exit prompt
+  1059 00000911 B81100              <1>             mov ax, 17
+  1060 00000914 50                  <1>             push ax
+  1061 00000915 B81E00              <1>             mov ax, (80 - s_exit_len) / 2
+  1062 00000918 50                  <1>             push ax
+  1063 00000919 B80A00              <1>             mov ax, 0x0A
+  1064 0000091C 50                  <1>             push ax
+  1065 0000091D B8[1F03]            <1>             mov ax, s_exit
+  1066 00000920 50                  <1>             push ax
+  1067 00000921 E81DFB              <1>             call printstr
+  1068                              <1> 
+  1069 00000924 E8D1FC              <1>             call waitenter
+  1070 00000927 E84BFA              <1>             call clrscr
+  1071 0000092A C3                  <1>             ret
+  1072                                  %include "game.asm"
+  1073                              <1> ; ============================================================
+  1074                              <1> ; game.asm - Phase II gameplay
+  1075                              <1> ;   * timer ISR (INT 8)  : game frames + 2 minute countdown
+  1076                              <1> ;   * keyboard ISR (INT 9): left / right arrow keys
+  1077                              <1> ;   * falling objects, collision, scoring, game ending
+  1078                              <1> ; ============================================================
+  1079                              <1> 
+  1080                              <1> ; ------------------------------------------------------------
+  1081                              <1> ; timerisr - hooked on INT 8, the PIT is programmed for 60
+  1082                              <1> ; ticks per second.
+  1083                              <1> ;   every 3 ticks  -> frameflag = 1  (20 game frames / second)
+  1084                              <1> ;   every 60 ticks -> timeleft - 1   (one second)
+  1085                              <1> ; ------------------------------------------------------------
+  1086 0000092B 50                  <1> timerisr:   push ax
+  1087 0000092C 2EFF06[0B00]        <1>             inc word [cs:isrtick]
+  1088 00000931 2E813E[0B00]0300    <1>             cmp word [cs:isrtick], 3
+  1089 00000938 720D                <1>             jb ti_sec
+  1090 0000093A 2EC706[0B00]0000    <1>             mov word [cs:isrtick], 0
+  1091 00000941 2EC606[0A00]01      <1>             mov byte [cs:frameflag], 1  ; time for the next frame
+  1092 00000947 2EFF06[0D00]        <1> ti_sec:     inc word [cs:secticks]
+  1093 0000094C 2E813E[0D00]3C00    <1>             cmp word [cs:secticks], 60
+  1094 00000953 721D                <1>             jb ti_done
+  1095 00000955 2EC706[0D00]0000    <1>             mov word [cs:secticks], 0   ; one second has passed
+  1096 0000095C 2E813E[0500]0000    <1>             cmp word [cs:timeleft], 0
+  1097 00000963 740D                <1>             je ti_done
+  1098 00000965 2EFF0E[0500]        <1>             dec word [cs:timeleft]
+  1099 0000096A 7506                <1>             jnz ti_done
+  1100 0000096C 2EC606[0900]01      <1>             mov byte [cs:endflag], 1    ; time is up
+  1101 00000972 B020                <1> ti_done:    mov al, 0x20
+  1102 00000974 E620                <1>             out 0x20, al                ; EOI to PIC
+  1103 00000976 58                  <1>             pop ax
+  1104 00000977 CF                  <1>             iret
+  1105                              <1> 
+  1106                              <1> ; ------------------------------------------------------------
+  1107                              <1> ; kbisr - hooked on INT 9. Scan codes: 4B/4D left/right press,
+  1108                              <1> ; CB/CD left/right release.  dir = -1, 0 or 1.
+  1109                              <1> ; ------------------------------------------------------------
+  1110 00000978 50                  <1> kbisr:      push ax
+  1111 00000979 E460                <1>             in al, 0x60                 ; read scan code
+  1112 0000097B 3C4B                <1>             cmp al, 0x4B                ; left arrow pressed
+  1113 0000097D 750A                <1>             jne kb_1
+  1114 0000097F 2EC706[1100]FFFF    <1>             mov word [cs:dir], -1
+  1115 00000986 E93900              <1>             jmp kb_exit
+  1116 00000989 3C4D                <1> kb_1:       cmp al, 0x4D                ; right arrow pressed
+  1117 0000098B 750A                <1>             jne kb_2
+  1118 0000098D 2EC706[1100]0100    <1>             mov word [cs:dir], 1
+  1119 00000994 E92B00              <1>             jmp kb_exit
+  1120 00000997 3CCB                <1> kb_2:       cmp al, 0xCB                ; left arrow released
+  1121 00000999 7513                <1>             jne kb_3
+  1122 0000099B 2E813E[1100]FFFF    <1>             cmp word [cs:dir], -1
+  1123 000009A2 751E                <1>             jne kb_exit                 ; only stop if moving left
+  1124 000009A4 2EC706[1100]0000    <1>             mov word [cs:dir], 0
+  1125 000009AB E91400              <1>             jmp kb_exit
+  1126 000009AE 3CCD                <1> kb_3:       cmp al, 0xCD                ; right arrow released
+  1127 000009B0 7510                <1>             jne kb_exit
+  1128 000009B2 2E813E[1100]0100    <1>             cmp word [cs:dir], 1
+  1129 000009B9 7507                <1>             jne kb_exit                 ; only stop if moving right
+  1130 000009BB 2EC706[1100]0000    <1>             mov word [cs:dir], 0
+  1131 000009C2 B020                <1> kb_exit:    mov al, 0x20
+  1132 000009C4 E620                <1>             out 0x20, al                ; EOI to PIC
+  1133 000009C6 58                  <1>             pop ax
+  1134 000009C7 CF                  <1>             iret
+  1135                              <1> 
+  1136                              <1> ; ------------------------------------------------------------
+  1137                              <1> ; hookints - saves old INT 8 / INT 9 vectors, hooks ours and
+  1138                              <1> ; programs the PIT for 60 ticks per second (1193180/19886)
+  1139                              <1> ; ------------------------------------------------------------
+  1140 000009C8 50                  <1> hookints:   push ax
+  1141 000009C9 06                  <1>             push es
+  1142 000009CA 31C0                <1>             xor ax, ax
+  1143 000009CC 8EC0                <1>             mov es, ax                  ; es -> IVT
+  1144 000009CE 26A12000            <1>             mov ax, [es:8*4]
+  1145 000009D2 A3[1700]            <1>             mov [oldtimer], ax
+  1146 000009D5 26A12200            <1>             mov ax, [es:8*4+2]
+  1147 000009D9 A3[1900]            <1>             mov [oldtimer+2], ax
+  1148 000009DC 26A12400            <1>             mov ax, [es:9*4]
+  1149 000009E0 A3[1B00]            <1>             mov [oldkb], ax
+  1150 000009E3 26A12600            <1>             mov ax, [es:9*4+2]
+  1151 000009E7 A3[1D00]            <1>             mov [oldkb+2], ax
+  1152 000009EA FA                  <1>             cli
+  1153 000009EB 26C7062000[2B09]    <1>             mov word [es:8*4], timerisr
+  1154 000009F2 268C0E2200          <1>             mov [es:8*4+2], cs
+  1155 000009F7 26C7062400[7809]    <1>             mov word [es:9*4], kbisr
+  1156 000009FE 268C0E2600          <1>             mov [es:9*4+2], cs
+  1157 00000A03 B036                <1>             mov al, 0x36                ; channel 0, lsb+msb, mode 3
+  1158 00000A05 E643                <1>             out 0x43, al
+  1159 00000A07 B8AE4D              <1>             mov ax, 19886
+  1160 00000A0A E640                <1>             out 0x40, al                ; divisor low byte
+  1161 00000A0C 88E0                <1>             mov al, ah
+  1162 00000A0E E640                <1>             out 0x40, al                ; divisor high byte
+  1163 00000A10 FB                  <1>             sti
+  1164 00000A11 07                  <1>             pop es
+  1165 00000A12 58                  <1>             pop ax
+  1166 00000A13 C3                  <1>             ret
+  1167                              <1> 
+  1168                              <1> ; ------------------------------------------------------------
+  1169                              <1> ; unhookints - restores the vectors and the normal PIT rate
+  1170                              <1> ; ------------------------------------------------------------
+  1171 00000A14 50                  <1> unhookints: push ax
+  1172 00000A15 06                  <1>             push es
+  1173 00000A16 31C0                <1>             xor ax, ax
+  1174 00000A18 8EC0                <1>             mov es, ax
+  1175 00000A1A FA                  <1>             cli
+  1176 00000A1B A1[1700]            <1>             mov ax, [oldtimer]
+  1177 00000A1E 26A32000            <1>             mov [es:8*4], ax
+  1178 00000A22 A1[1900]            <1>             mov ax, [oldtimer+2]
+  1179 00000A25 26A32200            <1>             mov [es:8*4+2], ax
+  1180 00000A29 A1[1B00]            <1>             mov ax, [oldkb]
+  1181 00000A2C 26A32400            <1>             mov [es:9*4], ax
+  1182 00000A30 A1[1D00]            <1>             mov ax, [oldkb+2]
+  1183 00000A33 26A32600            <1>             mov [es:9*4+2], ax
+  1184 00000A37 B036                <1>             mov al, 0x36
+  1185 00000A39 E643                <1>             out 0x43, al
+  1186 00000A3B 31C0                <1>             xor ax, ax                  ; divisor 0 = 65536
+  1187 00000A3D E640                <1>             out 0x40, al
+  1188 00000A3F 88E0                <1>             mov al, ah
+  1189 00000A41 E640                <1>             out 0x40, al
+  1190 00000A43 FB                  <1>             sti
+  1191 00000A44 07                  <1>             pop es
+  1192 00000A45 58                  <1>             pop ax
+  1193 00000A46 C3                  <1>             ret
+  1194                              <1> 
+  1195                              <1> ; ------------------------------------------------------------
+  1196                              <1> ; seedrand - seeds the generator from the real time clock
+  1197                              <1> ; (ports 70h/71h: command 0 = seconds, command 2 = minutes)
+  1198                              <1> ; ------------------------------------------------------------
+  1199 00000A47 50                  <1> seedrand:   push ax
+  1200 00000A48 B000                <1>             mov al, 0
+  1201 00000A4A E670                <1>             out 0x70, al
+  1202 00000A4C E90000              <1>             jmp sr1                     ; waste one instruction time
+  1203 00000A4F E471                <1> sr1:        in al, 0x71
+  1204 00000A51 88C4                <1>             mov ah, al
+  1205 00000A53 B002                <1>             mov al, 2
+  1206 00000A55 E670                <1>             out 0x70, al
+  1207 00000A57 E90000              <1>             jmp sr2
+  1208 00000A5A E471                <1> sr2:        in al, 0x71
+  1209 00000A5C 3106[1500]          <1>             xor [seed], ax
+  1210 00000A60 58                  <1>             pop ax
+  1211 00000A61 C3                  <1>             ret
+  1212                              <1> 
+  1213                              <1> ; ------------------------------------------------------------
+  1214                              <1> ; random - returns a 16 bit pseudo random number in AX
+  1215                              <1> ; seed = seed * 25173 + 13849
+  1216                              <1> ; ------------------------------------------------------------
+  1217 00000A62 52                  <1> random:     push dx
+  1218 00000A63 A1[1500]            <1>             mov ax, [seed]
+  1219 00000A66 BA5562              <1>             mov dx, 25173
+  1220 00000A69 F7E2                <1>             mul dx
+  1221 00000A6B 051936              <1>             add ax, 13849
+  1222 00000A6E A3[1500]            <1>             mov [seed], ax
+  1223 00000A71 86C4                <1>             xchg al, ah                 ; return the high byte in AL (better random bits)
+  1224 00000A73 5A                  <1>             pop dx
+  1225 00000A74 C3                  <1>             ret
+  1226                              <1> 
+  1227                              <1> ; ------------------------------------------------------------
+  1228                              <1> ; spawn - puts object number SI/2 at the top at a random
+  1229                              <1> ; column with a random type (coin, apple, star, bomb, cross)
+  1230                              <1> ; Parameter: si = object index * 2
+  1231                              <1> ; ------------------------------------------------------------
+  1232 00000A75 50                  <1> spawn:      push ax
+  1233 00000A76 53                  <1>             push bx
+  1234 00000A77 52                  <1>             push dx
+  1235 00000A78 E8E7FF              <1>             call random
+  1236 00000A7B 31D2                <1>             xor dx, dx
+  1237 00000A7D BB4E00              <1>             mov bx, 78                  ; columns 0..77
+  1238 00000A80 F7F3                <1>             div bx                      ; dx = remainder = column
+  1239 00000A82 8994[2700]          <1>             mov [objcol+si], dx
+  1240 00000A86 E8D9FF              <1>             call random
+  1241 00000A89 31D2                <1>             xor dx, dx
+  1242 00000A8B BB0A00              <1>             mov bx, 10                  ; ten slots in typetab
+  1243 00000A8E F7F3                <1>             div bx
+  1244 00000A90 89D3                <1>             mov bx, dx
+  1245 00000A92 8A87[4F00]          <1>             mov al, [typetab+bx]        ; type offset 0,2,4,6,8
+  1246 00000A96 30E4                <1>             xor ah, ah
+  1247 00000A98 8984[2F00]          <1>             mov [objtype+si], ax
+  1248 00000A9C C784[1F00]0200      <1>             mov word [objrow+si], 2     ; top of the play area
+  1249 00000AA2 5A                  <1>             pop dx
+  1250 00000AA3 5B                  <1>             pop bx
+  1251 00000AA4 58                  <1>             pop ax
+  1252 00000AA5 C3                  <1>             ret
+  1253                              <1> 
+  1254                              <1> ; ------------------------------------------------------------
+  1255                              <1> ; drawobjs - draws every falling object
+  1256                              <1> ; ------------------------------------------------------------
+  1257 00000AA6 53                  <1> drawobjs:   push bx
+  1258 00000AA7 56                  <1>             push si
+  1259 00000AA8 31F6                <1>             xor si, si
+  1260 00000AAA FFB4[1F00]          <1> do2_next:   push word [objrow+si]
+  1261 00000AAE FFB4[2700]          <1>             push word [objcol+si]
+  1262 00000AB2 8B9C[2F00]          <1>             mov bx, [objtype+si]
+  1263 00000AB6 FFB7[3F00]          <1>             push word [spritetab+bx]
+  1264 00000ABA E80CFA              <1>             call drawobj
+  1265 00000ABD 81C60200            <1>             add si, 2
+  1266 00000AC1 81FE0800            <1>             cmp si, NOBJ*2
+  1267 00000AC5 72E3                <1>             jb do2_next
+  1268 00000AC7 5E                  <1>             pop si
+  1269 00000AC8 5B                  <1>             pop bx
+  1270 00000AC9 C3                  <1>             ret
+  1271                              <1> 
+  1272                              <1> ; ------------------------------------------------------------
+  1273                              <1> ; drawplayer - draws the basket at (PROW, pcol)
+  1274                              <1> ; ------------------------------------------------------------
+  1275 00000ACA 50                  <1> drawplayer: push ax
+  1276 00000ACB B81400              <1>             mov ax, PROW
+  1277 00000ACE 50                  <1>             push ax
+  1278 00000ACF FF36[1300]          <1>             push word [pcol]
+  1279 00000AD3 B8[B300]            <1>             mov ax, basket
+  1280 00000AD6 50                  <1>             push ax
+  1281 00000AD7 E8EFF9              <1>             call drawobj
+  1282 00000ADA 58                  <1>             pop ax
+  1283 00000ADB C3                  <1>             ret
+  1284                              <1> 
+  1285                              <1> ; ------------------------------------------------------------
+  1286                              <1> ; moveplayer - moves the basket two columns in direction dir
+  1287                              <1> ; and keeps it inside the screen (columns 0..77)
+  1288                              <1> ; ------------------------------------------------------------
+  1289 00000ADC 50                  <1> moveplayer: push ax
+  1290 00000ADD 813E[1100]0000      <1>             cmp word [dir], 0
+  1291 00000AE3 7430                <1>             je mp_done                  ; not moving
+  1292 00000AE5 B81400              <1>             mov ax, PROW
+  1293 00000AE8 50                  <1>             push ax
+  1294 00000AE9 FF36[1300]          <1>             push word [pcol]
+  1295 00000AED E828FA              <1>             call eraseobj               ; remove at old position
+  1296 00000AF0 A1[1100]            <1>             mov ax, [dir]
+  1297 00000AF3 D1E0                <1>             shl ax, 1                   ; dir * 2 columns
+  1298 00000AF5 0106[1300]          <1>             add [pcol], ax
+  1299 00000AF9 813E[1300]0000      <1>             cmp word [pcol], 0
+  1300 00000AFF 7D06                <1>             jge mp_right
+  1301 00000B01 C706[1300]0000      <1>             mov word [pcol], 0          ; left wall
+  1302 00000B07 813E[1300]4D00      <1> mp_right:   cmp word [pcol], 77
+  1303 00000B0D 7E06                <1>             jle mp_done
+  1304 00000B0F C706[1300]4D00      <1>             mov word [pcol], 77         ; right wall
+  1305 00000B15 58                  <1> mp_done:    pop ax
+  1306 00000B16 C3                  <1>             ret
+  1307                              <1> 
+  1308                              <1> ; ------------------------------------------------------------
+  1309                              <1> ; fallone - one fall step for the object at index SI
+  1310                              <1> ; erase, move one row down, test collection, redraw
+  1311                              <1> ; ------------------------------------------------------------
+  1312 00000B17 50                  <1> fallone:    push ax
+  1313 00000B18 53                  <1>             push bx
+  1314 00000B19 FFB4[1F00]          <1>             push word [objrow+si]
+  1315 00000B1D FFB4[2700]          <1>             push word [objcol+si]
+  1316 00000B21 E8F4F9              <1>             call eraseobj               ; remove from old position
+  1317 00000B24 FF84[1F00]          <1>             inc word [objrow+si]        ; fall one row
+  1318 00000B28 81BC[1F00]1200      <1>             cmp word [objrow+si], 18
+  1319 00000B2E 724D                <1>             jb fo_draw                  ; not near the basket yet
+  1320 00000B30 81BC[1F00]1400      <1>             cmp word [objrow+si], PROW
+  1321 00000B36 773F                <1>             ja fo_miss                  ; went below the basket
+  1322 00000B38 8B84[2700]          <1>             mov ax, [objcol+si]
+  1323 00000B3C 050200              <1>             add ax, 2
+  1324 00000B3F 3B06[1300]          <1>             cmp ax, [pcol]              ; objcol+2 >= pcol ?
+  1325 00000B43 7C38                <1>             jl fo_draw
+  1326 00000B45 A1[1300]            <1>             mov ax, [pcol]
+  1327 00000B48 050200              <1>             add ax, 2
+  1328 00000B4B 3B84[2700]          <1>             cmp ax, [objcol+si]         ; pcol+2 >= objcol ?
+  1329 00000B4F 7C2C                <1>             jl fo_draw
+  1330 00000B51 8B9C[2F00]          <1>             mov bx, [objtype+si]        ; caught: which type?
+  1331 00000B55 81FB0600            <1>             cmp bx, 6
+  1332 00000B59 730E                <1>             jae fo_bad                  ; bomb or cross
+  1333 00000B5B 8B87[4900]          <1>             mov ax, [points+bx]
+  1334 00000B5F 0106[0300]          <1>             add [score], ax             ; add 5 / 10 / 15 points
+  1335 00000B63 E80FFF              <1>             call spawn                  ; new object at the top
+  1336 00000B66 E92700              <1>             jmp fo_done
+  1337 00000B69 C606[0900]01        <1> fo_bad:     mov byte [endflag], 1       ; game over
+  1338 00000B6E C706[0700]0100      <1>             mov word [reason], 1
+  1339 00000B74 E91900              <1>             jmp fo_done
+  1340 00000B77 E8FBFE              <1> fo_miss:    call spawn                  ; missed, new object
+  1341 00000B7A E91300              <1>             jmp fo_done
+  1342 00000B7D FFB4[1F00]          <1> fo_draw:    push word [objrow+si]
+  1343 00000B81 FFB4[2700]          <1>             push word [objcol+si]
+  1344 00000B85 8B9C[2F00]          <1>             mov bx, [objtype+si]
+  1345 00000B89 FFB7[3F00]          <1>             push word [spritetab+bx]
+  1346 00000B8D E839F9              <1>             call drawobj
+  1347 00000B90 5B                  <1> fo_done:    pop bx
+  1348 00000B91 58                  <1>             pop ax
+  1349 00000B92 C3                  <1>             ret
+  1350                              <1> 
+  1351                              <1> ; ------------------------------------------------------------
+  1352                              <1> ; fallall - one fall step for all objects
+  1353                              <1> ; ------------------------------------------------------------
+  1354 00000B93 56                  <1> fallall:    push si
+  1355 00000B94 31F6                <1>             xor si, si
+  1356 00000B96 803E[0900]00        <1> fa_next:    cmp byte [endflag], 0       ; game already over? stop moving objects
+  1357 00000B9B 750D                <1>             jne fa_done
+  1358 00000B9D E877FF              <1>             call fallone
+  1359 00000BA0 81C60200            <1>             add si, 2
+  1360 00000BA4 81FE0800            <1>             cmp si, NOBJ*2
+  1361 00000BA8 72EC                <1>             jb fa_next
+  1362 00000BAA 5E                  <1> fa_done:    pop si
+  1363 00000BAB C3                  <1>             ret
+  1364                              <1> 
+  1365                              <1> ; ------------------------------------------------------------
+  1366                              <1> ; showhud - time (left, 3 digits) and score (top right, 4 digits)
+  1367                              <1> ; ------------------------------------------------------------
+  1368 00000BAC 50                  <1> showhud:    push ax
+  1369 00000BAD B80000              <1>             mov ax, 0
+  1370 00000BB0 50                  <1>             push ax                     ; row
+  1371 00000BB1 B80800              <1>             mov ax, 8
+  1372 00000BB4 50                  <1>             push ax                     ; column
+  1373 00000BB5 B81E00              <1>             mov ax, 0x1E
+  1374 00000BB8 50                  <1>             push ax                     ; attribute
+  1375 00000BB9 FF36[0500]          <1>             push word [timeleft]
+  1376 00000BBD B80300              <1>             mov ax, 3
+  1377 00000BC0 50                  <1>             push ax                     ; digits
+  1378 00000BC1 E8BBF8              <1>             call printnum
+  1379 00000BC4 B80000              <1>             mov ax, 0
+  1380 00000BC7 50                  <1>             push ax
+  1381 00000BC8 B84900              <1>             mov ax, 73
+  1382 00000BCB 50                  <1>             push ax
+  1383 00000BCC B81E00              <1>             mov ax, 0x1E
+  1384 00000BCF 50                  <1>             push ax
+  1385 00000BD0 FF36[0300]          <1>             push word [score]
+  1386 00000BD4 B80400              <1>             mov ax, 4
+  1387 00000BD7 50                  <1>             push ax
+  1388 00000BD8 E8A4F8              <1>             call printnum
+  1389 00000BDB 58                  <1>             pop ax
+  1390 00000BDC C3                  <1>             ret
+  1391                              <1> 
+  1392                              <1> ; ------------------------------------------------------------
+  1393                              <1> ; setupgame - draws the static game screen
+  1394                              <1> ; ------------------------------------------------------------
+  1395 00000BDD E895F7              <1> setupgame:  call clrscr
+  1396                              <1> 
+  1397                              <1>             ; blue HUD bar on row 0
+  1398 00000BE0 B80000              <1>             mov ax, 0
+  1399 00000BE3 50                  <1>             push ax
+  1400 00000BE4 50                  <1>             push ax
+  1401 00000BE5 B80100              <1>             mov ax, 1
+  1402 00000BE8 50                  <1>             push ax
+  1403 00000BE9 B85000              <1>             mov ax, 80
+  1404 00000BEC 50                  <1>             push ax
+  1405 00000BED B8201F              <1>             mov ax, 0x1F20
+  1406 00000BF0 50                  <1>             push ax
+  1407 00000BF1 E83FF7              <1>             call fillrect
+  1408                              <1>             ; "TIME:" label (left)
+  1409 00000BF4 B80000              <1>             mov ax, 0
+  1410 00000BF7 50                  <1>             push ax
+  1411 00000BF8 B80200              <1>             mov ax, 2
+  1412 00000BFB 50                  <1>             push ax
+  1413 00000BFC B81F00              <1>             mov ax, 0x1F
+  1414 00000BFF 50                  <1>             push ax
+  1415 00000C00 B8[8702]            <1>             mov ax, s_time
+  1416 00000C03 50                  <1>             push ax
+  1417 00000C04 E83AF8              <1>             call printstr
+  1418                              <1>             ; game name in the middle of the HUD
+  1419 00000C07 B80000              <1>             mov ax, 0
+  1420 00000C0A 50                  <1>             push ax
+  1421 00000C0B B82100              <1>             mov ax, (80 - s_game_len) / 2
+  1422 00000C0E 50                  <1>             push ax
+  1423 00000C0F B81E00              <1>             mov ax, 0x1E
+  1424 00000C12 50                  <1>             push ax
+  1425 00000C13 B8[8D02]            <1>             mov ax, s_game
+  1426 00000C16 50                  <1>             push ax
+  1427 00000C17 E827F8              <1>             call printstr
+  1428                              <1>             ; "SCORE:" label (top right)
+  1429 00000C1A B80000              <1>             mov ax, 0
+  1430 00000C1D 50                  <1>             push ax
+  1431 00000C1E B84200              <1>             mov ax, 66
+  1432 00000C21 50                  <1>             push ax
+  1433 00000C22 B81F00              <1>             mov ax, 0x1F
+  1434 00000C25 50                  <1>             push ax
+  1435 00000C26 B8[8002]            <1>             mov ax, s_score
+  1436 00000C29 50                  <1>             push ax
+  1437 00000C2A E814F8              <1>             call printstr
+  1438                              <1>             ; separator line under the HUD (row 1)
+  1439 00000C2D B80100              <1>             mov ax, 1
+  1440 00000C30 50                  <1>             push ax
+  1441 00000C31 B80000              <1>             mov ax, 0
+  1442 00000C34 50                  <1>             push ax
+  1443 00000C35 B80100              <1>             mov ax, 1
+  1444 00000C38 50                  <1>             push ax
+  1445 00000C39 B85000              <1>             mov ax, 80
+  1446 00000C3C 50                  <1>             push ax
+  1447 00000C3D B8C407              <1>             mov ax, 0x07C4
+  1448 00000C40 50                  <1>             push ax
+  1449 00000C41 E8EFF6              <1>             call fillrect
+  1450                              <1>             ; ground (row 23)
+  1451 00000C44 B81700              <1>             mov ax, 23
+  1452 00000C47 50                  <1>             push ax
+  1453 00000C48 B80000              <1>             mov ax, 0
+  1454 00000C4B 50                  <1>             push ax
+  1455 00000C4C B80100              <1>             mov ax, 1
+  1456 00000C4F 50                  <1>             push ax
+  1457 00000C50 B85000              <1>             mov ax, 80
+  1458 00000C53 50                  <1>             push ax
+  1459 00000C54 B8DF06              <1>             mov ax, 0x06DF
+  1460 00000C57 50                  <1>             push ax
+  1461 00000C58 E8D8F6              <1>             call fillrect
+  1462                              <1>             ; legend bar (row 24)
+  1463 00000C5B B81800              <1>             mov ax, 24
+  1464 00000C5E 50                  <1>             push ax
+  1465 00000C5F B80000              <1>             mov ax, 0
+  1466 00000C62 50                  <1>             push ax
+  1467 00000C63 B80100              <1>             mov ax, 1
+  1468 00000C66 50                  <1>             push ax
+  1469 00000C67 B85000              <1>             mov ax, 80
+  1470 00000C6A 50                  <1>             push ax
+  1471 00000C6B B82070              <1>             mov ax, 0x7020
+  1472 00000C6E 50                  <1>             push ax
+  1473 00000C6F E8C1F6              <1>             call fillrect
+  1474 00000C72 B81800              <1>             mov ax, 24
+  1475 00000C75 50                  <1>             push ax
+  1476 00000C76 B80D00              <1>             mov ax, (80 - s_legend_len) / 2
+  1477 00000C79 50                  <1>             push ax
+  1478 00000C7A B87000              <1>             mov ax, 0x70
+  1479 00000C7D 50                  <1>             push ax
+  1480 00000C7E B8[9B02]            <1>             mov ax, s_legend
+  1481 00000C81 50                  <1>             push ax
+  1482 00000C82 E8BCF7              <1>             call printstr
+  1483 00000C85 C3                  <1>             ret
+  1484                              <1> 
+  1485                              <1> ; ------------------------------------------------------------
+  1486                              <1> ; playgame - runs one complete game (2 minutes)
+  1487                              <1> ; ------------------------------------------------------------
+  1488 00000C86 50                  <1> playgame:   push ax
+  1489 00000C87 56                  <1>             push si
+  1490 00000C88 E852FF              <1>             call setupgame
+  1491 00000C8B E8B9FD              <1>             call seedrand
+  1492 00000C8E 31F6                <1>             xor si, si
+  1493 00000C90 E8E2FD              <1> pg_init:    call spawn                  ; random column and type
+  1494 00000C93 8B84[3700]          <1>             mov ax, [startrow+si]
+  1495 00000C97 8984[1F00]          <1>             mov [objrow+si], ax         ; spread the start heights
+  1496 00000C9B 81C60200            <1>             add si, 2
+  1497 00000C9F 81FE0800            <1>             cmp si, NOBJ*2
+  1498 00000CA3 72EB                <1>             jb pg_init
+  1499 00000CA5 E8FEFD              <1>             call drawobjs
+  1500 00000CA8 E81FFE              <1>             call drawplayer
+  1501 00000CAB E8FEFE              <1>             call showhud
+  1502 00000CAE E817FD              <1>             call hookints               ; timer + keyboard start
+  1503                              <1> 
+  1504 00000CB1 803E[0900]00        <1> pg_loop:    cmp byte [endflag], 0
+  1505 00000CB6 752C                <1>             jne pg_end                  ; time up or bomb caught
+  1506 00000CB8 803E[0A00]00        <1>             cmp byte [frameflag], 0
+  1507 00000CBD 74F2                <1>             je pg_loop                  ; wait for the next frame
+  1508 00000CBF C606[0A00]00        <1>             mov byte [frameflag], 0
+  1509 00000CC4 E815FE              <1>             call moveplayer
+  1510 00000CC7 FF06[0F00]          <1>             inc word [fallcnt]
+  1511 00000CCB 813E[0F00]0300      <1>             cmp word [fallcnt], FALLDELAY
+  1512 00000CD1 7209                <1>             jb pg_nofall
+  1513 00000CD3 C706[0F00]0000      <1>             mov word [fallcnt], 0
+  1514 00000CD9 E8B7FE              <1>             call fallall                ; objects fall one row
+  1515 00000CDC E8EBFD              <1> pg_nofall:  call drawplayer             ; basket always on top
+  1516 00000CDF E8CAFE              <1>             call showhud
+  1517 00000CE2 EBCD                <1>             jmp pg_loop
+  1518                              <1> 
+  1519 00000CE4 E82DFD              <1> pg_end:     call unhookints             ; give the system back
+  1520 00000CE7 5E                  <1>             pop si
+  1521 00000CE8 58                  <1>             pop ax
+  1522 00000CE9 C3                  <1>             ret
+  1523                                  
+  1524                                  ; ============================================================
+  1525                                  ; MAIN PROGRAM
+  1526                                  ; ============================================================
+  1527 00000CEA E81CF9                  start:      call startscreen            ; page 1 : title, Enter
+  1528 00000CED E843FA                              call instrscreen            ; page 2 : instructions, Enter
+  1529 00000CF0 E893FF                              call playgame               ; the 2 minute game
+  1530 00000CF3 E898FB                              call endscreen              ; final score, Enter
+  1531                                  
+  1532 00000CF6 B8004C                              mov ax, 0x4c00              ; terminate program
+  1533 00000CF9 CD21                                int 0x21
