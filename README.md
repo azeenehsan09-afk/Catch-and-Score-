@@ -10,10 +10,10 @@
 Move the basket, catch coins, apples and stars to build your score, and avoid bombs and crosses. You have **2 minutes**. One wrong catch and it's game over!
 
 <!-- Add a screenshot or GIF here: -->
-<!-- ![Gameplay](images/Start.png) -->
-<!-- ![Gameplay](images/game.png) -->
-<!-- ![Gameplay](images/End.png) -->
-<!-- ![Gameplay](images/instructions.png) -->
+![Gameplay](images/Start.png) 
+![Gameplay](images/game.png) 
+![Gameplay](images/End.png) 
+![Gameplay](images/instructions.png) 
 
 ---
 
